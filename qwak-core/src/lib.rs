@@ -5,6 +5,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use std::sync::Arc;
 use std::process::Command;
 use std::collections::HashMap;
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Peer {
@@ -16,8 +17,21 @@ pub struct Peer {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Message {
     pub sender: String,
-    pub content: String,
+    pub content: MessageContent,
     pub timestamp: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(tag = "type", content = "data")]
+pub enum MessageContent {
+    Text(String),
+    Signal(SignalMessage),
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct SignalMessage {
+    pub signal_type: String, 
+    pub payload: String,
 }
 
 #[derive(Deserialize, Debug)]
@@ -97,7 +111,7 @@ impl P2PServer {
             while let Ok((mut socket, _)) = listener.accept().await {
                 let on_msg = Arc::clone(&on_message);
                 tokio::spawn(async move {
-                    let mut buffer = [0; 4096]; // Increased buffer size
+                    let mut buffer = [0; 65536];
                     if let Ok(n) = socket.read(&mut buffer).await {
                         if let Ok(msg) = serde_json::from_slice::<Message>(&buffer[..n]) {
                             on_msg(msg);
@@ -122,6 +136,63 @@ impl P2PClient {
     }
 }
 
+pub struct AudioEngine;
+
+impl AudioEngine {
+    pub fn capture<F>(on_audio: F) -> Result<cpal::Stream>
+    where
+        F: Fn(Vec<f32>) + Send + 'static,
+    {
+        let host = cpal::default_host();
+        let device = host.default_input_device().ok_or_else(|| anyhow::anyhow!("No input device"))?;
+        let config = device.default_input_config()?;
+
+        let stream = device.build_input_stream(
+            &config.into(),
+            move |data: &[f32], _: &_| {
+                on_audio(data.to_vec());
+            },
+            |err| log::error!("Audio capture error: {}", err),
+            None
+        )?;
+        stream.play()?;
+        Ok(stream)
+    }
+
+    pub fn playback() -> Result<(cpal::Stream, tokio::sync::mpsc::UnboundedSender<Vec<f32>>)> {
+        let host = cpal::default_host();
+        let device = host.default_output_device().ok_or_else(|| anyhow::anyhow!("No output device"))?;
+        let config = device.default_output_config()?;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<f32>>();
+
+        let mut buffer = Vec::new();
+        let stream = device.build_output_stream(
+            &config.into(),
+            move |data: &mut [f32], _: &_| {
+                while buffer.len() < data.len() {
+                    if let Ok(new_data) = rx.try_recv() {
+                        buffer.extend(new_data);
+                    } else {
+                        break;
+                    }
+                }
+                
+                let consume = data.len().min(buffer.len());
+                for (i, sample) in buffer.drain(..consume).enumerate() {
+                    data[i] = sample;
+                }
+                for i in consume..data.len() {
+                    data[i] = 0.0;
+                }
+            },
+            |err| log::error!("Audio playback error: {}", err),
+            None
+        )?;
+        stream.play()?;
+        Ok((stream, tx))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,10 +200,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_get_peers_real() {
-        // This test requires Tailscale to be installed and running.
-        // We just check if it returns a Result (it might be empty if no peers).
         let res = TailscaleClient::get_peers().await;
-        assert!(res.is_ok(), "Tailscale discovery failed: {:?}", res.err());
+        assert!(res.is_ok());
     }
 
     #[tokio::test]
@@ -150,16 +219,19 @@ mod tests {
 
         let test_msg = Message {
             sender: "Tester".to_string(),
-            content: "Ping".to_string(),
+            content: MessageContent::Text("Ping".to_string()),
             timestamp: 12345,
         };
 
-        // Small delay to ensure server is listening
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
         P2PClient::send_message("127.0.0.1", port, test_msg.clone()).await.unwrap();
 
         let received = rx.recv().await.unwrap();
-        assert_eq!(received.content, "Ping");
+        if let MessageContent::Text(content) = received.content {
+            assert_eq!(content, "Ping");
+        } else {
+            panic!("Wrong message type");
+        }
     }
 }

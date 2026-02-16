@@ -10,7 +10,7 @@ interface Peer {
 
 interface Message {
   sender: string;
-  content: string;
+  content: { type: 'Text', data: string } | { type: 'Signal', data: any };
   timestamp: number;
 }
 
@@ -59,7 +59,7 @@ function App() {
       // Add own message to UI (optimistic)
       const myMsg: Message = {
         sender: "Me",
-        content: input,
+        content: { type: 'Text', data: input },
         timestamp: Date.now() / 1000
       };
       setMessages(prev => [...prev, myMsg]);
@@ -125,7 +125,7 @@ function App() {
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           <div className="text-xs text-gray-500 border-b border-gray-700 pb-2 mb-4">{msg}</div>
           
-          {messages.map((m, i) => (
+          {messages.filter(m => m.content.type === 'Text').map((m, i) => (
             <div key={i} className="flex items-start space-x-3">
               <div className={`w-10 h-10 rounded-full mt-1 ${m.sender === 'Me' ? 'bg-indigo-600' : 'bg-green-600'}`}></div>
               <div>
@@ -133,7 +133,7 @@ function App() {
                   <span className={`font-bold ${m.sender === 'Me' ? 'text-indigo-400' : 'text-green-400'}`}>{m.sender}</span>
                   <span className="text-xs text-gray-500">{new Date(m.timestamp * 1000).toLocaleTimeString()}</span>
                 </div>
-                <p className="text-gray-100">{m.content}</p>
+                <p className="text-gray-100">{m.content.type === 'Text' ? m.content.data : ''}</p>
               </div>
             </div>
           ))}

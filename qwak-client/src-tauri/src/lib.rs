@@ -16,8 +16,8 @@ async fn get_peers() -> Result<Vec<Peer>, String> {
 #[tauri::command]
 async fn send_p2p_message(target_ip: String, content: String) -> Result<(), String> {
     let msg = Message {
-        sender: "Me".to_string(), // In real app, get local node name
-        content,
+        sender: "Me".to_string(),
+        content: qwak_core::MessageContent::Text(content),
         timestamp: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()

@@ -12,3 +12,5 @@ anyhow = "1.0"
 log = "0.4"
 futures = "0.3"
 webrtc = "0.11"
+cpal = "0.15"
+# audiopus = "0.3.0-rc.0" # Omitting for now to ensure a clean build first
