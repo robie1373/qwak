@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
@@ -20,8 +20,23 @@ function App() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [selectedPeer, setSelectedPeer] = useState<Peer | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
+    // Listen for video frames
+    const unlistenVideo = listen<[number, number, Uint8Array]>("new-video-frame", (event) => {
+      const [width, height, frame] = event.payload;
+      const canvas = canvasRef.current;
+      if (canvas) {
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          const imageData = new ImageData(new Uint8ClampedArray(frame), width, height);
+          ctx.putImageData(imageData, 0, 0);
+        }
+      }
+    });
     // Initial handshake
     invoke<string>("greet_core")
       .then(setMsg)
@@ -51,6 +66,7 @@ function App() {
     return () => {
       unlisten.then((f) => f());
       unlistenSignal.then((f) => f());
+      unlistenVideo.then((f) => f());
       clearInterval(interval);
     };
   }, []);
@@ -135,14 +151,25 @@ function App() {
 
       {/* Main Content */}
       <div className="flex-1 flex flex-col bg-gray-800">
-        <div className="h-12 flex items-center px-4 shadow-sm border-b border-gray-700 font-bold">
-          {selectedPeer ? `@${selectedPeer.name}` : '# general'}
+        <div className="h-12 flex items-center justify-between px-4 shadow-sm border-b border-gray-700 font-bold">
+          <span>{selectedPeer ? `@${selectedPeer.name}` : '# general'}</span>
+          {selectedPeer && (
+            <button 
+              onClick={() => invoke("start_screen_share", { targetIp: selectedPeer.ip })}
+              className="text-xs bg-indigo-600 hover:bg-indigo-500 text-white px-2 py-1 rounded"
+            >
+              Share Screen
+            </button>
+          )}
         </div>
         
-        <div className="flex-1 overflow-y-auto p-4 space-y-4">
-          <div className="text-xs text-gray-500 border-b border-gray-700 pb-2 mb-4">{msg}</div>
+        <div className="flex-1 overflow-y-auto p-4 space-y-4 flex flex-col">
+          <canvas ref={canvasRef} className="max-w-full rounded-lg shadow-xl bg-black mb-4" />
           
-          {messages.filter(m => m.content.type === 'Text').map((m, i) => (
+          <div className="flex-1 overflow-y-auto space-y-4">
+            <div className="text-xs text-gray-500 border-b border-gray-700 pb-2 mb-4">{msg}</div>
+            
+            {messages.filter(m => m.content.type === 'Text').map((m, i) => (
             <div key={i} className="flex items-start space-x-3">
               <div className={`w-10 h-10 rounded-full mt-1 ${m.sender === 'Me' ? 'bg-indigo-600' : 'bg-green-600'}`}></div>
               <div>

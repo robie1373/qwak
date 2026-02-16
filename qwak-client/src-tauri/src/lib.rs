@@ -1,4 +1,4 @@
-use qwak_core::{get_core_message, Message, MessageContent, P2PClient, P2PServer, Peer, TailscaleClient, SignalMessage, AudioEngine};
+use qwak_core::{get_core_message, Message, MessageContent, P2PClient, P2PServer, Peer, TailscaleClient, SignalMessage, AudioEngine, VideoCaptureEngine};
 use tauri::Emitter;
 use std::sync::{Arc, Mutex};
 use lazy_static::lazy_static;
@@ -54,7 +54,7 @@ async fn send_p2p_message(target_ip: String, content: String) -> Result<(), Stri
 }
 
 #[tauri::command]
-async fn start_voice_call(target_ip: String) -> Result<(), String> {
+async fn start_voice_call(app: tauri::AppHandle, target_ip: String) -> Result<(), String> {
     let api = APIBuilder::new().build();
     let config = RTCConfiguration {
         ice_servers: vec![RTCIceServer {
@@ -66,6 +66,25 @@ async fn start_voice_call(target_ip: String) -> Result<(), String> {
     
     let pc = Arc::new(api.new_peer_connection(config).await.map_err(|e| e.to_string())?);
     
+    let app_handle_clone = app.clone();
+    pc.on_data_channel(Box::new(move |dc| {
+        let app_handle = app_handle_clone.clone();
+        Box::pin(async move {
+            let label = dc.label().to_string();
+            dc.on_message(Box::new(move |msg| {
+                if label == "screen-share" {
+                    if msg.data.len() > 8 {
+                        let width = u32::from_le_bytes(msg.data[0..4].try_into().unwrap());
+                        let height = u32::from_le_bytes(msg.data[4..8].try_into().unwrap());
+                        let frame = msg.data[8..].to_vec();
+                        let _ = app_handle.emit("new-video-frame", (width, height, frame));
+                    }
+                }
+                Box::pin(async {})
+            }));
+        })
+    }));
+
     let dc = pc.create_data_channel("voice-pcm", Some(RTCDataChannelInit {
         ordered: Some(false),
         max_retransmits: Some(0),
@@ -118,7 +137,7 @@ async fn start_voice_call(target_ip: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn accept_voice_call(target_ip: String, offer_sdp: String) -> Result<(), String> {
+async fn accept_voice_call(app_handle: tauri::AppHandle, target_ip: String, offer_sdp: String) -> Result<(), String> {
     let api = APIBuilder::new().build();
     let config = RTCConfiguration::default();
     let pc = Arc::new(api.new_peer_connection(config).await.map_err(|e| e.to_string())?);
@@ -126,14 +145,26 @@ async fn accept_voice_call(target_ip: String, offer_sdp: String) -> Result<(), S
     let (playback_stream, playback_tx) = AudioEngine::playback().map_err(|e| e.to_string())?;
     let playback_stream = SendWrapper(playback_stream);
 
+    let app_handle = app_handle.clone();
     pc.on_data_channel(Box::new(move |dc| {
         let playback_tx = playback_tx.clone();
+        let app_handle = app_handle.clone();
         Box::pin(async move {
+            let label = dc.label().to_string();
             dc.on_message(Box::new(move |msg| {
-                let pcm_data: Vec<f32> = msg.data.chunks_exact(4)
-                    .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
-                    .collect();
-                let _ = playback_tx.send(pcm_data);
+                if label == "voice-pcm" {
+                    let pcm_data: Vec<f32> = msg.data.chunks_exact(4)
+                        .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+                        .collect();
+                    let _ = playback_tx.send(pcm_data);
+                } else if label == "screen-share" {
+                    if msg.data.len() > 8 {
+                        let width = u32::from_le_bytes(msg.data[0..4].try_into().unwrap());
+                        let height = u32::from_le_bytes(msg.data[4..8].try_into().unwrap());
+                        let frame = msg.data[8..].to_vec();
+                        let _ = app_handle.emit("new-video-frame", (width, height, frame));
+                    }
+                }
                 Box::pin(async {})
             }));
         })
@@ -176,6 +207,36 @@ async fn handle_answer(answer_sdp: String) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+async fn start_screen_share(_target_ip: String) -> Result<(), String> {
+    let pc = {
+        let manager = VOICE_MANAGER.lock().unwrap();
+        manager.peer_connection.clone()
+    };
+    
+    if let Some(pc) = pc {
+        let dc = pc.create_data_channel("screen-share", Some(RTCDataChannelInit {
+            ordered: Some(false),
+            max_retransmits: Some(0),
+            ..Default::default()
+        })).await.map_err(|e| e.to_string())?;
+
+        let dc_clone = Arc::clone(&dc);
+        VideoCaptureEngine::capture_screen(move |frame, width, height| {
+            let mut packet = Vec::with_capacity(8 + frame.len());
+            packet.extend_from_slice(&width.to_le_bytes());
+            packet.extend_from_slice(&height.to_le_bytes());
+            packet.extend_from_slice(&frame);
+            
+            let dc = Arc::clone(&dc_clone);
+            tokio::spawn(async move {
+                let _ = dc.send(&packet.into()).await;
+            });
+        }).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -206,7 +267,8 @@ pub fn run() {
             send_p2p_message,
             start_voice_call,
             accept_voice_call,
-            handle_answer
+            handle_answer,
+            start_screen_share
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

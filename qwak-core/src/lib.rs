@@ -193,6 +193,72 @@ impl AudioEngine {
     }
 }
 
+pub struct VideoCaptureEngine;
+
+impl VideoCaptureEngine {
+    pub fn capture_screen<F>(on_frame: F) -> Result<()>
+    where
+        F: Fn(Vec<u8>, u32, u32) + Send + Sync + 'static,
+    {
+        use windows_capture::{
+            capture::{GraphicsCaptureApiHandler, Context},
+            graphics_capture_api::InternalCaptureControl,
+            frame::Frame,
+            monitor::Monitor,
+            settings::{ColorFormat, CursorCaptureSettings, DrawBorderSettings, Settings, SecondaryWindowSettings, MinimumUpdateIntervalSettings, DirtyRegionSettings},
+        };
+
+        struct Handler<F> {
+            on_frame: F,
+        }
+
+        impl<F> GraphicsCaptureApiHandler for Handler<F>
+        where
+            F: Fn(Vec<u8>, u32, u32) + Send + Sync + 'static,
+        {
+            type Flags = F;
+            type Error = Box<dyn std::error::Error + Send + Sync>;
+
+            fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
+                Ok(Self { on_frame: ctx.flags })
+            }
+
+            fn on_frame_arrived(
+                &mut self,
+                frame: &mut Frame,
+                _capture_control: InternalCaptureControl,
+            ) -> Result<(), Self::Error> {
+                let width = frame.width();
+                let height = frame.height();
+                let mut buffer = frame.buffer()?;
+                (self.on_frame)(buffer.as_raw_buffer().to_vec(), width, height);
+                Ok(())
+            }
+
+            fn on_closed(&mut self) -> Result<(), Self::Error> {
+                Ok(())
+            }
+        }
+
+        let settings = Settings::new(
+            Monitor::primary()?,
+            CursorCaptureSettings::Default,
+            DrawBorderSettings::Default,
+            SecondaryWindowSettings::Default,
+            MinimumUpdateIntervalSettings::Default,
+            DirtyRegionSettings::Default,
+            ColorFormat::Rgba8,
+            on_frame,
+        );
+
+        tokio::spawn(async move {
+            let _ = Handler::<F>::start(settings);
+        });
+
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
