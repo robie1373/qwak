@@ -27,10 +27,14 @@ function App() {
       .then(setMsg)
       .catch(console.error);
 
-    // Fetch peers
-    invoke<Peer[]>("get_peers")
-      .then(setPeers)
-      .catch(console.error);
+    const fetchPeers = () => {
+      invoke<Peer[]>("get_peers")
+        .then(setPeers)
+        .catch(console.error);
+    };
+
+    fetchPeers();
+    const interval = setInterval(fetchPeers, 10000);
 
     // Listen for incoming P2P messages
     const unlisten = listen<Message>("new-message", (event) => {
@@ -39,6 +43,7 @@ function App() {
 
     return () => {
       unlisten.then((f) => f());
+      clearInterval(interval);
     };
   }, []);
 

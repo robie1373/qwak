@@ -3,6 +3,8 @@ use anyhow::Result;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use std::sync::Arc;
+use std::process::Command;
+use std::collections::HashMap;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Peer {
@@ -18,6 +20,22 @@ pub struct Message {
     pub timestamp: u64,
 }
 
+#[derive(Deserialize, Debug)]
+struct TailscaleStatus {
+    #[serde(rename = "Peer")]
+    peers: Option<HashMap<String, TailscalePeer>>,
+}
+
+#[derive(Deserialize, Debug)]
+struct TailscalePeer {
+    #[serde(rename = "HostName")]
+    host_name: String,
+    #[serde(rename = "TailscaleIPs")]
+    ips: Vec<String>,
+    #[serde(rename = "Online")]
+    online: bool,
+}
+
 pub fn get_core_message() -> String {
     "Hello from Qwak Core!".to_string()
 }
@@ -26,13 +44,36 @@ pub struct TailscaleClient;
 
 impl TailscaleClient {
     pub async fn get_peers() -> Result<Vec<Peer>> {
-        Ok(vec![
-            Peer {
-                name: "Alpha-Node".to_string(),
-                ip: "127.0.0.1".to_string(), // Using localhost for testing
-                online: true,
-            },
-        ])
+        let output = if cfg!(target_os = "windows") {
+            Command::new("powershell")
+                .args(["-Command", "tailscale status --json"])
+                .output()?
+        } else {
+            Command::new("tailscale")
+                .args(["status", "--json"])
+                .output()?
+        };
+
+        if !output.status.success() {
+            return Err(anyhow::anyhow!("Tailscale command failed: {}", String::from_utf8_lossy(&output.stderr)));
+        }
+
+        let status: TailscaleStatus = serde_json::from_slice(&output.stdout)?;
+        
+        let mut peers = Vec::new();
+        if let Some(ts_peers) = status.peers {
+            for (_, ts_peer) in ts_peers {
+                if let Some(ip) = ts_peer.ips.first() {
+                    peers.push(Peer {
+                        name: ts_peer.host_name,
+                        ip: ip.clone(),
+                        online: ts_peer.online,
+                    });
+                }
+            }
+        }
+
+        Ok(peers)
     }
 }
 
@@ -56,7 +97,7 @@ impl P2PServer {
             while let Ok((mut socket, _)) = listener.accept().await {
                 let on_msg = Arc::clone(&on_message);
                 tokio::spawn(async move {
-                    let mut buffer = [0; 1024];
+                    let mut buffer = [0; 4096]; // Increased buffer size
                     if let Ok(n) = socket.read(&mut buffer).await {
                         if let Ok(msg) = serde_json::from_slice::<Message>(&buffer[..n]) {
                             on_msg(msg);
@@ -87,17 +128,24 @@ mod tests {
     use tokio::sync::mpsc;
 
     #[tokio::test]
+    async fn test_get_peers_real() {
+        // This test requires Tailscale to be installed and running.
+        // We just check if it returns a Result (it might be empty if no peers).
+        let res = TailscaleClient::get_peers().await;
+        assert!(res.is_ok(), "Tailscale discovery failed: {:?}", res.err());
+    }
+
+    #[tokio::test]
     async fn test_p2p_transfer() {
         let (tx, mut rx) = mpsc::channel(1);
         
-        let server = P2PServer::new(0); // Random port
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        drop(listener); // Free it up for the server (though there's a race here in tests, it's illustrative)
+        drop(listener);
 
         let server = P2PServer::new(port);
         server.start(move |msg| {
-            tx.try_send(msg).unwrap();
+            let _ = tx.try_send(msg);
         }).await.unwrap();
 
         let test_msg = Message {
@@ -105,6 +153,9 @@ mod tests {
             content: "Ping".to_string(),
             timestamp: 12345,
         };
+
+        // Small delay to ensure server is listening
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
         P2PClient::send_message("127.0.0.1", port, test_msg.clone()).await.unwrap();
 
