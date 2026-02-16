@@ -1,0 +1,6 @@
+[workspace]
+members = [
+    "qwak-core",
+    "qwak-native",
+]
+resolver = "2"
