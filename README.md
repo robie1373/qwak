@@ -2,15 +2,18 @@
 
 Qwak is a lightweight, high-performance P2P communication platform built with Rust, Tauri v2, and React. It leverages Tailscale for secure, zero-config networking and NAT traversal.
 
-## Features
+## Cross-Platform Status
 
-- **P2P Text Chat:** Decentralized messaging directly between peers on your tailnet.
-- **Voice Channels:** Low-latency voice communication via WebRTC and `cpal`.
-- **Screen Sharing:** High-performance desktop sharing using the Windows Graphics Capture API.
-- **Tailscale Integration:** Automatic peer discovery across your private network.
-- **Security:** End-to-end encrypted by Tailscale's WireGuard-based overlay.
+| Feature | Windows | macOS | Linux |
+|---------|---------|-------|-------|
+| P2P Text Chat | ✅ | ✅ | ✅ |
+| Voice Channels | ✅ | ✅ | ✅ |
+| Screen Sharing | ✅ | 🚧 (Stubbed) | 🚧 (Stubbed) |
+| Peer Discovery | ✅ | ✅ | ✅ |
 
-## Tech Stack
+*Note: Screen sharing currently uses the Windows Graphics Capture API and is only available on Windows in this prototype.*
+
+## Getting Started
 
 - **Backend:** Rust (Tokio, WebRTC-rs, CPAL, Windows-Capture)
 - **Framework:** Tauri v2 (Cross-platform native bridge)
@@ -21,10 +24,33 @@ Qwak is a lightweight, high-performance P2P communication platform built with Ru
 
 ### Prerequisites
 
-1.  **Tailscale:** Ensure Tailscale is installed and authenticated on your machine.
+1.  **Tailscale:** Ensure Tailscale is installed and authenticated on all machines.
 2.  **Rust:** Install the Rust toolchain (Cargo, rustc).
 3.  **Node.js:** Install Node.js (v20+ recommended).
-4.  **Windows Build Tools:** Ensure C++ build tools are installed for native dependency compilation.
+
+#### Platform-Specific Dependencies
+
+**Windows:**
+- C++ build tools (MSVC).
+
+**Linux (Ubuntu/Debian):**
+```bash
+sudo apt-get update
+sudo apt-get install -y \
+    libwebkit2gtk-4.1-dev \
+    build-essential \
+    curl \
+    wget \
+    file \
+    libssl-dev \
+    libgtk-3-dev \
+    libayatana-appindicator3-dev \
+    librsvg2-dev \
+    libasound2-dev
+```
+
+**macOS:**
+- Xcode Command Line Tools: `xcode-select --install`
 
 ### Installation
 
