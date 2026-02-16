@@ -264,6 +264,40 @@ mod tests {
     use super::*;
     use tokio::sync::mpsc;
 
+    #[test]
+    fn test_message_serialization() {
+        let msg = Message {
+            sender: "Me".to_string(),
+            content: MessageContent::Signal(SignalMessage {
+                signal_type: "offer".to_string(),
+                payload: "sdp-content".to_string(),
+            }),
+            timestamp: 12345,
+        };
+        let json = serde_json::to_string(&msg).unwrap();
+        assert!(json.contains("\"type\":\"Signal\""));
+        assert!(json.contains("sdp-content"));
+    }
+
+    #[test]
+    fn test_tailscale_json_parsing() {
+        let json = r#"{
+            "Peer": {
+                "node1": {
+                    "HostName": "Alpha",
+                    "TailscaleIPs": ["100.64.0.1"],
+                    "Online": true
+                }
+            }
+        }"#;
+        let status: TailscaleStatus = serde_json::from_str(json).unwrap();
+        let peers = status.peers.unwrap();
+        assert_eq!(peers.len(), 1);
+        let peer = peers.get("node1").unwrap();
+        assert_eq!(peer.host_name, "Alpha");
+        assert!(peer.online);
+    }
+
     #[tokio::test]
     async fn test_get_peers_real() {
         let res = TailscaleClient::get_peers().await;

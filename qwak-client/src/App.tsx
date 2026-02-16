@@ -37,6 +37,7 @@ function App() {
         }
       }
     });
+
     // Initial handshake
     invoke<string>("greet_core")
       .then(setMsg)
@@ -50,6 +51,11 @@ function App() {
 
     fetchPeers();
     const interval = setInterval(fetchPeers, 10000);
+
+    // Listen for incoming P2P messages
+    const unlisten = listen<Message>("new-message", (event) => {
+      setMessages((prev) => [...prev, event.payload]);
+    });
 
     // Listen for incoming WebRTC signals
     const unlistenSignal = listen<[string, { signal_type: string, payload: string }]>("new-signal", (event) => {
@@ -113,6 +119,7 @@ function App() {
         </div>
         <div className="flex-1 overflow-y-auto p-2 space-y-1">
           <div className="text-xs font-semibold text-gray-400 uppercase px-2 mb-1 mt-2">Tailscale Peers</div>
+          {peers.map(p => (
             <div 
               key={p.ip as string}
               className={`px-2 py-1 rounded cursor-pointer transition-colors flex items-center justify-between group ${selectedPeer?.ip === p.ip ? 'bg-gray-700 text-white' : 'text-gray-400 hover:bg-gray-800 hover:text-gray-100'}`}
@@ -134,6 +141,7 @@ function App() {
                 </button>
               )}
             </div>
+          ))}
           
           <div className="text-xs font-semibold text-gray-400 uppercase px-2 mb-1 mt-4">Voice Channels</div>
           <div className="px-2 py-1 text-gray-400 hover:bg-gray-800 hover:text-gray-100 rounded cursor-pointer transition-colors flex items-center">
@@ -170,17 +178,18 @@ function App() {
             <div className="text-xs text-gray-500 border-b border-gray-700 pb-2 mb-4">{msg}</div>
             
             {messages.filter(m => m.content.type === 'Text').map((m, i) => (
-            <div key={i} className="flex items-start space-x-3">
-              <div className={`w-10 h-10 rounded-full mt-1 ${m.sender === 'Me' ? 'bg-indigo-600' : 'bg-green-600'}`}></div>
-              <div>
-                <div className="flex items-baseline space-x-2">
-                  <span className={`font-bold ${m.sender === 'Me' ? 'text-indigo-400' : 'text-green-400'}`}>{m.sender}</span>
-                  <span className="text-xs text-gray-500">{new Date(m.timestamp * 1000).toLocaleTimeString()}</span>
+              <div key={i} className="flex items-start space-x-3">
+                <div className={`w-10 h-10 rounded-full mt-1 ${m.sender === 'Me' ? 'bg-indigo-600' : 'bg-green-600'}`}></div>
+                <div>
+                  <div className="flex items-baseline space-x-2">
+                    <span className={`font-bold ${m.sender === 'Me' ? 'text-indigo-400' : 'text-green-400'}`}>{m.sender}</span>
+                    <span className="text-xs text-gray-500">{new Date(m.timestamp * 1000).toLocaleTimeString()}</span>
+                  </div>
+                  <p className="text-gray-100">{m.content.type === 'Text' ? m.content.data : ''}</p>
                 </div>
-                <p className="text-gray-100">{m.content.type === 'Text' ? m.content.data : ''}</p>
               </div>
-            </div>
-          ))}
+            ))}
+          </div>
         </div>
 
         <div className="p-4">
