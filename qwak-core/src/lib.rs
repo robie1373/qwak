@@ -196,6 +196,7 @@ impl AudioEngine {
 pub struct VideoCaptureEngine;
 
 impl VideoCaptureEngine {
+    #[cfg(target_os = "windows")]
     pub fn capture_screen<F>(on_frame: F) -> Result<()>
     where
         F: Fn(Vec<u8>, u32, u32) + Send + Sync + 'static,
@@ -255,6 +256,15 @@ impl VideoCaptureEngine {
             let _ = Handler::<F>::start(settings);
         });
 
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    pub fn capture_screen<F>(_on_frame: F) -> Result<()>
+    where
+        F: Fn(Vec<u8>, u32, u32) + Send + Sync + 'static,
+    {
+        log::warn!("Screen capture is only supported on Windows in this prototype.");
         Ok(())
     }
 }
