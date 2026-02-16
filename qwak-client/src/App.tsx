@@ -36,13 +36,21 @@ function App() {
     fetchPeers();
     const interval = setInterval(fetchPeers, 10000);
 
-    // Listen for incoming P2P messages
-    const unlisten = listen<Message>("new-message", (event) => {
-      setMessages((prev) => [...prev, event.payload]);
+    // Listen for incoming WebRTC signals
+    const unlistenSignal = listen<[string, { signal_type: string, payload: string }]>("new-signal", (event) => {
+      const [senderIp, sig] = event.payload;
+      if (sig.signal_type === "offer") {
+        if (confirm(`Incoming voice call from ${senderIp}. Accept?`)) {
+          invoke("accept_voice_call", { targetIp: senderIp, offerSdp: sig.payload });
+        }
+      } else if (sig.signal_type === "answer") {
+        invoke("handle_answer", { answerSdp: sig.payload });
+      }
     });
 
     return () => {
       unlisten.then((f) => f());
+      unlistenSignal.then((f) => f());
       clearInterval(interval);
     };
   }, []);
@@ -89,18 +97,27 @@ function App() {
         </div>
         <div className="flex-1 overflow-y-auto p-2 space-y-1">
           <div className="text-xs font-semibold text-gray-400 uppercase px-2 mb-1 mt-2">Tailscale Peers</div>
-          {peers.map(p => (
             <div 
               key={p.ip as string}
+              className={`px-2 py-1 rounded cursor-pointer transition-colors flex items-center justify-between group ${selectedPeer?.ip === p.ip ? 'bg-gray-700 text-white' : 'text-gray-400 hover:bg-gray-800 hover:text-gray-100'}`}
               onClick={() => setSelectedPeer(p)}
-              className={`px-2 py-1 rounded cursor-pointer transition-colors ${selectedPeer?.ip === p.ip ? 'bg-gray-700 text-white' : 'text-gray-400 hover:bg-gray-800 hover:text-gray-100'}`}
             >
               <div className="flex items-center space-x-2">
                 <span className={`w-2 h-2 rounded-full ${p.online ? 'bg-green-500' : 'bg-gray-600'}`}></span>
                 <span>{p.name}</span>
               </div>
+              {p.online && (
+                <button 
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    invoke("start_voice_call", { targetIp: p.ip });
+                  }}
+                  className="hidden group-hover:block text-xs bg-green-600 hover:bg-green-500 text-white px-1 rounded"
+                >
+                  Call
+                </button>
+              )}
             </div>
-          ))}
           
           <div className="text-xs font-semibold text-gray-400 uppercase px-2 mb-1 mt-4">Voice Channels</div>
           <div className="px-2 py-1 text-gray-400 hover:bg-gray-800 hover:text-gray-100 rounded cursor-pointer transition-colors flex items-center">

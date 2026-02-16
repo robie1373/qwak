@@ -1,5 +1,29 @@
-use qwak_core::{get_core_message, Message, P2PClient, P2PServer, Peer, TailscaleClient};
-use tauri::{Emitter, Manager};
+use qwak_core::{get_core_message, Message, MessageContent, P2PClient, P2PServer, Peer, TailscaleClient, SignalMessage, AudioEngine};
+use tauri::Emitter;
+use std::sync::{Arc, Mutex};
+use lazy_static::lazy_static;
+use webrtc::api::APIBuilder;
+use webrtc::peer_connection::RTCPeerConnection;
+use webrtc::peer_connection::configuration::RTCConfiguration;
+use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
+use webrtc::data_channel::data_channel_init::RTCDataChannelInit;
+use webrtc::ice_transport::ice_server::RTCIceServer;
+
+// Wrapper to make non-Send types Send (UNSAFE but necessary for cpal::Stream in Mutex)
+struct SendWrapper<T>(T);
+unsafe impl<T> Send for SendWrapper<T> {}
+unsafe impl<T> Sync for SendWrapper<T> {}
+
+lazy_static! {
+    static ref VOICE_MANAGER: Arc<Mutex<VoiceManager>> = Arc::new(Mutex::new(VoiceManager::default()));
+}
+
+#[derive(Default)]
+struct VoiceManager {
+    peer_connection: Option<Arc<RTCPeerConnection>>,
+    audio_capture_stream: Option<SendWrapper<cpal::Stream>>,
+    audio_playback_stream: Option<SendWrapper<cpal::Stream>>,
+}
 
 #[tauri::command]
 fn greet_core() -> String {
@@ -17,7 +41,7 @@ async fn get_peers() -> Result<Vec<Peer>, String> {
 async fn send_p2p_message(target_ip: String, content: String) -> Result<(), String> {
     let msg = Message {
         sender: "Me".to_string(),
-        content: qwak_core::MessageContent::Text(content),
+        content: MessageContent::Text(content),
         timestamp: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -29,6 +53,129 @@ async fn send_p2p_message(target_ip: String, content: String) -> Result<(), Stri
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+async fn start_voice_call(target_ip: String) -> Result<(), String> {
+    let api = APIBuilder::new().build();
+    let config = RTCConfiguration {
+        ice_servers: vec![RTCIceServer {
+            urls: vec!["stun:stun.l.google.com:19302".to_owned()],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    
+    let pc = Arc::new(api.new_peer_connection(config).await.map_err(|e| e.to_string())?);
+    
+    let dc = pc.create_data_channel("voice-pcm", Some(RTCDataChannelInit {
+        ordered: Some(false),
+        max_retransmits: Some(0),
+        ..Default::default()
+    })).await.map_err(|e| e.to_string())?;
+
+    let (playback_stream, playback_tx) = AudioEngine::playback().map_err(|e| e.to_string())?;
+    let playback_stream = SendWrapper(playback_stream);
+
+    dc.on_message(Box::new(move |msg| {
+        let pcm_data: Vec<f32> = msg.data.chunks_exact(4)
+            .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+            .collect();
+        let _ = playback_tx.send(pcm_data);
+        Box::pin(async {})
+    }));
+
+    let dc_clone = Arc::clone(&dc);
+    let capture_stream = AudioEngine::capture(move |pcm| {
+        let mut bytes = Vec::with_capacity(pcm.len() * 4);
+        for sample in pcm {
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        let dc = Arc::clone(&dc_clone);
+        tokio::spawn(async move {
+            let _ = dc.send(&bytes.into()).await;
+        });
+    }).map_err(|e| e.to_string())?;
+    let capture_stream = SendWrapper(capture_stream);
+
+    let offer = pc.create_offer(None).await.map_err(|e| e.to_string())?;
+    pc.set_local_description(offer.clone()).await.map_err(|e| e.to_string())?;
+
+    let signal = Message {
+        sender: "Me".to_string(),
+        content: MessageContent::Signal(SignalMessage {
+            signal_type: "offer".to_string(),
+            payload: offer.sdp,
+        }),
+        timestamp: 0,
+    };
+    P2PClient::send_message(&target_ip, 9999, signal).await.map_err(|e| e.to_string())?;
+
+    let mut manager = VOICE_MANAGER.lock().unwrap();
+    manager.peer_connection = Some(pc);
+    manager.audio_capture_stream = Some(capture_stream);
+    manager.audio_playback_stream = Some(playback_stream);
+
+    Ok(())
+}
+
+#[tauri::command]
+async fn accept_voice_call(target_ip: String, offer_sdp: String) -> Result<(), String> {
+    let api = APIBuilder::new().build();
+    let config = RTCConfiguration::default();
+    let pc = Arc::new(api.new_peer_connection(config).await.map_err(|e| e.to_string())?);
+
+    let (playback_stream, playback_tx) = AudioEngine::playback().map_err(|e| e.to_string())?;
+    let playback_stream = SendWrapper(playback_stream);
+
+    pc.on_data_channel(Box::new(move |dc| {
+        let playback_tx = playback_tx.clone();
+        Box::pin(async move {
+            dc.on_message(Box::new(move |msg| {
+                let pcm_data: Vec<f32> = msg.data.chunks_exact(4)
+                    .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+                    .collect();
+                let _ = playback_tx.send(pcm_data);
+                Box::pin(async {})
+            }));
+        })
+    }));
+
+    pc.set_remote_description(RTCSessionDescription::offer(offer_sdp).map_err(|e| e.to_string())?)
+        .await.map_err(|e| e.to_string())?;
+
+    let answer = pc.create_answer(None).await.map_err(|e| e.to_string())?;
+    pc.set_local_description(answer.clone()).await.map_err(|e| e.to_string())?;
+
+    let signal = Message {
+        sender: "Me".to_string(),
+        content: MessageContent::Signal(SignalMessage {
+            signal_type: "answer".to_string(),
+            payload: answer.sdp,
+        }),
+        timestamp: 0,
+    };
+    P2PClient::send_message(&target_ip, 9999, signal).await.map_err(|e| e.to_string())?;
+
+    let mut manager = VOICE_MANAGER.lock().unwrap();
+    manager.peer_connection = Some(pc);
+    manager.audio_playback_stream = Some(playback_stream);
+
+    Ok(())
+}
+
+#[tauri::command]
+async fn handle_answer(answer_sdp: String) -> Result<(), String> {
+    let pc = {
+        let manager = VOICE_MANAGER.lock().unwrap();
+        manager.peer_connection.clone()
+    };
+    
+    if let Some(pc) = pc {
+        pc.set_remote_description(RTCSessionDescription::answer(answer_sdp).map_err(|e| e.to_string())?)
+            .await.map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -36,16 +183,19 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             
-            // Start P2P Server on port 9999
             tauri::async_runtime::spawn(async move {
                 let server = P2PServer::new(9999);
-                let res = server.start(move |msg| {
-                    handle.emit("new-message", msg).unwrap();
+                let _ = server.start(move |msg| {
+                    match msg.content {
+                        MessageContent::Text(_) => {
+                            handle.emit("new-message", msg).unwrap();
+                        }
+                        MessageContent::Signal(sig) => {
+                            log::info!("Received WebRTC signal: {}", sig.signal_type);
+                            handle.emit("new-signal", (msg.sender, sig)).unwrap();
+                        }
+                    }
                 }).await;
-                
-                if let Err(e) = res {
-                    log::error!("Failed to start P2P server: {}", e);
-                }
             });
 
             Ok(())
@@ -53,7 +203,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             greet_core,
             get_peers,
-            send_p2p_message
+            send_p2p_message,
+            start_voice_call,
+            accept_voice_call,
+            handle_answer
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
