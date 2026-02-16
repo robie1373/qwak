@@ -43,6 +43,7 @@ jobs:
         run: |
           cd qwak-client
           npm install
+          npm install -D @tauri-apps/cli
       - name: Run tests
         run: |
           cd qwak-client
