@@ -25,7 +25,7 @@ jobs:
       - name: Run coverage
         run: |
           cargo install cargo-tarpaulin
-          cargo tarpaulin --out Xml --workspace --exclude-files "qwak-native/*"
+          cargo tarpaulin --out Xml --workspace --exclude-files "qwak-client/src-tauri/*"
       - name: Upload coverage
         uses: codecov/codecov-action@v4
         with:

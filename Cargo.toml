@@ -1,6 +1,6 @@
 [workspace]
 members = [
     "qwak-core",
-    "qwak-native",
+    "qwak-client/src-tauri",
 ]
 resolver = "2"
